@@ -198,11 +198,11 @@ class Card2 extends StatelessWidget {
       );
 }
 
-class Chip extends StatelessWidget {
+class Chip2 extends StatelessWidget {
   final String label;
   final bool on;
   final VoidCallback onTap;
-  const Chip(this.label, this.on, this.onTap, {super.key});
+  const Chip2(this.label, this.on, this.onTap, {super.key});
   @override
   Widget build(BuildContext c) => GestureDetector(
         onTap: () {
