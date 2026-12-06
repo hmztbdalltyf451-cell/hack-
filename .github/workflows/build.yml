@@ -111,10 +111,17 @@ jobs:
                   d.rounded_rectangle([x, y, x + 240, y + 240], 30, fill=(120, 215, 255))
               return im
 
-          if cands:
-              src = Image.open(cands[0]).convert('RGB')
+          src = None
+          for cpath in cands:
+              try:
+                  print('trying', cpath, os.path.getsize(cpath), 'bytes')
+                  src = Image.open(cpath).convert('RGB')
+                  break
+              except Exception as e:
+                  print('WARNING: cannot read', cpath, '->', e)
+          if src is not None:
               W, H = src.size
-              print('icon source:', cands[0], src.size)
+              print('icon source ok:', src.size)
               if abs(W / H - 16 / 9) < 0.15:
                   cx, cy, half = int(W * 0.485), int(H * 0.51), int(H * 0.40)
                   box = (max(0, cx - half), max(0, cy - half), min(W, cx + half), min(H, cy + half))
@@ -123,7 +130,7 @@ jobs:
                   m = min(W, H)
                   sq = src.crop(((W - m) // 2, (H - m) // 2, (W + m) // 2, (H + m) // 2))
           else:
-              print('no icon source found, using generated icon')
+              print('WARNING: no valid icon image, using generated icon')
               sq = procedural()
 
           def rounded(im, size, r=0.22):
