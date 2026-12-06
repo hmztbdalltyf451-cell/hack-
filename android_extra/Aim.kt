@@ -10,18 +10,13 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
-import android.view.InputDevice
-import android.view.InputEvent
-import android.view.MotionEvent
 import rikka.shizuku.Shizuku
+import java.io.BufferedWriter
 import java.lang.reflect.Method
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
 
-/**
- * إعدادات محرك التصويب. كل القيم النسبية بكسر من أبعاد الشاشة.
- */
 data class AimCfg(
     var weapon: String = "SHOTGUN",
     var distance: String = "CLOSE",
@@ -32,12 +27,12 @@ data class AimCfg(
     var radius: Float = 0.13f,
     var neckK: Float = 0.55f,
     var biasK: Float = 0.12f,
-    var gain: Float = 0.85f,
-    var maxStep: Float = 0.09f,
+    var gain: Float = 0.90f,
+    var maxStep: Float = 0.06f,
     var leadMs: Int = 70,
     var windowMs: Int = 380,
-    var repeatMs: Int = 40,
-    var deadzone: Float = 0.006f,
+    var repeatMs: Int = 90,
+    var deadzone: Float = 0.008f,
     var jumpLift: Float = 0.25f
 ) {
     companion object {
@@ -55,12 +50,12 @@ data class AimCfg(
                 radius = p.getFloat("r", 0.13f),
                 neckK = p.getFloat("nk", 0.55f),
                 biasK = p.getFloat("bk", 0.12f),
-                gain = p.getFloat("g", 0.85f),
-                maxStep = p.getFloat("ms", 0.09f),
+                gain = p.getFloat("g", 0.90f),
+                maxStep = p.getFloat("ms", 0.06f),
                 leadMs = p.getInt("lm", 70),
                 windowMs = p.getInt("wm", 380),
-                repeatMs = p.getInt("rm", 40),
-                deadzone = p.getFloat("dz", 0.006f),
+                repeatMs = p.getInt("rm", 90),
+                deadzone = p.getFloat("dz", 0.008f),
                 jumpLift = p.getFloat("jl", 0.25f)
             )
         }
@@ -81,125 +76,77 @@ data class AimCfg(
 }
 
 /**
- * خدمة مستخدم داخل Shizuku (UID 2000). تحقن أحداث لمس عبر InputManager
- * بدون فتح عملية shell لكل سحبة.
+ * غلاف Shizuku. shell دائم واحد + مسارات مطلقة، بلا UserService.
  */
-class InjectorService : Shizuku.UserService() {
-    private lateinit var inject: Method
-    private lateinit var input: Any
-    private var seq = 0
+object Sh {
+    private var proc: Process? = null
+    private var stdin: BufferedWriter? = null
 
-    override fun onCreate() {
-        val cls = Class.forName("android.hardware.input.InputManager")
-        input = cls.getMethod("getInstance").invoke(null)!!
-        inject = cls.getMethod(
-            "injectInputEvent",
-            InputEvent::class.java,
-            Int::class.javaPrimitiveType
+    fun ready(): Boolean = try {
+        Shizuku.pingBinder() && Shizuku.checkSelfPermission() == 0
+    } catch (_: Throwable) {
+        false
+    }
+
+    private fun spawn(cmd: Array<String>): Process {
+        val m: Method = Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
         )
+        m.isAccessible = true
+        return m.invoke(null, cmd, null, null) as Process
     }
 
-    override fun onDestroy() {}
-
-    private fun send(e: MotionEvent) {
-        inject.invoke(input, e, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC)
-    }
-
-    private fun build(
-        down: Long,
-        t: Long,
-        action: Int,
-        actionIndex: Int,
-        vararg pts: FloatArray
-    ): MotionEvent {
-        val props = pts.map {
-            MotionEvent.PointerProperties().apply {
-                id = it[2].toInt()
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            }
-        }.toTypedArray()
-        val coords = pts.map {
-            MotionEvent.PointerCoords().apply {
-                x = it[0]; y = it[1]; pressure = 1f; size = 1f
-            }
-        }.toTypedArray()
-        return MotionEvent.obtain(
-            down, t, action, pts.size, props, coords,
-            0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0
-        )
-    }
-
-    /** سحبة قصيرة تُحقن كإصبع ثانٍ فوق الإصبع المرفوع على زر الإطلاق. */
-    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long) {
-        seq = (seq + 1) % 40
-        val id = 8 + seq
-        val down = SystemClock.uptimeMillis()
-        val anchor = floatArrayOf(x1, y1, 0f)
-        val me = floatArrayOf(x1, y1, id.toFloat())
-
-        send(build(down, down, MotionEvent.ACTION_POINTER_DOWN, 1, anchor, me))
-
-        val steps = 2
-        for (i in 1..steps) {
-            val f = i.toFloat() / steps
-            SystemClock.sleep((ms / steps).coerceAtLeast(1))
-            send(
-                build(
-                    down, down + (ms * f).toLong(), MotionEvent.ACTION_MOVE, 1,
-                    anchor, floatArrayOf(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f, id.toFloat())
-                )
-            )
+    @Synchronized
+    fun open() {
+        if (proc != null) return
+        val p = spawn(arrayOf("/system/bin/sh"))
+        proc = p
+        stdin = p.outputStream.bufferedWriter()
+        thread(isDaemon = true) {
+            runCatching { p.inputStream.bufferedReader().forEachLine { } }
         }
-        send(build(down, down + ms, MotionEvent.ACTION_POINTER_UP, 1,
-            anchor, floatArrayOf(x2, y2, id.toFloat())))
-    }
-
-    fun ping(): String = "ok"
-}
-
-object Injector {
-    @Volatile private var svc: InjectorService? = null
-    @Volatile private var bound = false
-
-    private val args: Shizuku.UserServiceArgs by lazy {
-        Shizuku.UserServiceArgs(
-            ComponentName(BuildConfig.APPLICATION_ID, InjectorService::class.java.name)
-        ).daemon(false).debuggable(BuildConfig.DEBUG).processNameSuffix("inj").version(1)
-    }
-
-    private val conn = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            svc = Shizuku.UserService(binder)
-            bound = true
-        }
-
-        override fun onServiceDisconnected(name: ComponentName?) {
-            svc = null
-            bound = false
+        thread(isDaemon = true) {
+            runCatching { p.errorStream.bufferedReader().forEachLine { } }
         }
     }
 
-    val ready: Boolean get() = svc != null
-
-    fun bind() {
-        if (bound) return
-        runCatching { Shizuku.bindUserService(args, conn) }
+    @Synchronized
+    fun exec(cmd: String) {
+        try {
+            val w = stdin ?: return
+            w.write(cmd)
+            w.newLine()
+            w.flush()
+        } catch (_: Throwable) {
+            proc = null
+            stdin = null
+        }
     }
 
-    fun unbind() {
-        runCatching { Shizuku.unbindUserService(args, conn, true) }
-        svc = null
-        bound = false
-    }
+    /** أمر واحد مع قراءة الخرج (للاستعلامات فقط). */
+    fun read(cmd: String): String = runCatching {
+        val p = spawn(arrayOf("/system/bin/sh", "-c", cmd))
+        val out = p.inputStream.bufferedReader().readText()
+        p.waitFor()
+        out
+    }.getOrDefault("")
 
-    fun swipe(x1: Float, y1: Float, x2: Float, y2: Float, ms: Long = 14) {
-        svc?.swipe(x1, y1, x2, y2, ms)
+    fun stream(vararg cmd: String): Process = spawn(arrayOf(*cmd))
+
+    @Synchronized
+    fun close() {
+        runCatching { stdin?.close() }
+        runCatching { proc?.destroy() }
+        stdin = null
+        proc = null
     }
 }
 
 /**
- * يرصد ضغطة الإطلاق من طبقة اللمس الخام (getevent عبر Shizuku).
- * يعطي إحداثيات نسبية جاهزة للمقارنة بموضع الزر.
+ * يرصد ضغطة الإطلاق من طبقة اللمس الخام.
  */
 class TapWatch(private val onDown: (Float, Float) -> Unit) {
     @Volatile private var live = false
@@ -210,34 +157,9 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
     private var lastX = 0f
     private var lastY = 0f
 
-    private fun shell(cmd: String): String = runCatching {
-        val m = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java,
-            Array<String>::class.java,
-            String::class.java
-        )
-        m.isAccessible = true
-        val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
-        val out = p.inputStream.bufferedReader().readText()
-        p.waitFor()
-        out
-    }.getOrDefault("")
-
-    private fun process(vararg cmd: String): Process {
-        val m = Shizuku::class.java.getDeclaredMethod(
-            "newProcess",
-            Array<String>::class.java,
-            Array<String>::class.java,
-            String::class.java
-        )
-        m.isAccessible = true
-        return m.invoke(null, arrayOf(*cmd), null, null) as Process
-    }
-
     private fun touchDevice(): String? {
         var dev: String? = null
-        for (line in shell("getevent -p").lines()) {
+        for (line in Sh.read("/system/bin/getevent -p").lines()) {
             if (line.startsWith("add device")) dev = line.substringAfter("/dev/input/").trim()
             if (line.contains("ABS_MT_POSITION_X") && dev != null) return "/dev/input/$dev"
         }
@@ -245,7 +167,7 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
     }
 
     private fun readRanges(dev: String) {
-        for (line in shell("getevent -p $dev").lines()) {
+        for (line in Sh.read("/system/bin/getevent -p $dev").lines()) {
             val v = Regex("max (\\d+)").find(line)?.groupValues?.get(1)?.toFloat() ?: continue
             if (line.contains("ABS_MT_POSITION_X")) maxX = v.coerceAtLeast(1f)
             if (line.contains("ABS_MT_POSITION_Y")) maxY = v.coerceAtLeast(1f)
@@ -260,11 +182,13 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
         live = true
         thread(isDaemon = true) {
             runCatching {
-                process("getevent", "-lt", dev).inputStream.bufferedReader().forEachLine { line ->
+                val p = Sh.stream("/system/bin/getevent", "-lt", dev)
+                p.inputStream.bufferedReader().forEachLine { line ->
                     if (!live) return@forEachLine
                     val parts = line.trim().split(Regex("\\s+"))
-                    val code = parts.getOrNull(3) ?: return@forEachLine
-                    val value = parts.getOrNull(4)?.toLongOrNull(16)?.toFloat() ?: return@forEachLine
+                    val code: String = parts.getOrNull(3) ?: return@forEachLine
+                    val hex: String = parts.getOrNull(4) ?: return@forEachLine
+                    val value: Float = hex.toLongOrNull(16)?.toFloat() ?: return@forEachLine
                     when {
                         code == "ABS_MT_POSITION_X" -> lastX = value / maxX * w
                         code == "ABS_MT_POSITION_Y" -> lastY = value / maxY * h
@@ -281,12 +205,13 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
 }
 
 /**
- * خدمة التحليل البصري. تعمل في الخلفية بلا أي نافذة عائمة.
+ * خدمة التحليل البصري. بلا أي نافذة عائمة.
  */
 class AimService : Service() {
 
-    companion object {
-        private const val NID = 7311
+    private companion object {
+        const val NID = 7311
+        const val CHANNEL = "aim"
         @Volatile var running = false
         private var tokenCode = 0
         private var tokenData: Intent? = null
@@ -324,6 +249,7 @@ class AimService : Service() {
     override fun onCreate() {
         super.onCreate()
         cfg = AimCfg.load(this)
+
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Aim", NotificationManager.IMPORTANCE_LOW)
@@ -345,12 +271,14 @@ class AimService : Service() {
         }
 
         readMetrics()
-        Injector.bind()
-        watcher = TapWatch { fx, fy ->
-            val nearX = abs(fx - cfg.fireX) < 0.10f
-            val nearY = abs(fy - cfg.fireY) < 0.12f
-            if (nearX && nearY) fireUntil = SystemClock.uptimeMillis() + cfg.windowMs
-        }.also { it.start(screenW, screenH) }
+        if (Sh.ready()) {
+            Sh.open()
+            watcher = TapWatch { fx, fy ->
+                if (abs(fx - cfg.fireX) < 0.10f && abs(fy - cfg.fireY) < 0.12f) {
+                    fireUntil = SystemClock.uptimeMillis() + cfg.windowMs
+                }
+            }.also { it.start(screenW, screenH) }
+        }
 
         openCapture()
         running = true
@@ -362,7 +290,7 @@ class AimService : Service() {
         reader?.close()
         display?.release()
         projection?.stop()
-        Injector.unbind()
+        Sh.close()
         super.onDestroy()
     }
 
@@ -404,7 +332,7 @@ class AimService : Service() {
 
     private fun onFrame(image: Image) {
         try {
-            if (!running || busy || !Injector.ready) return
+            if (!running || busy || !Sh.ready()) return
             busy = true
             val plane = image.planes[0]
             val rowPixels = plane.rowStride / plane.pixelStride
@@ -457,7 +385,11 @@ class AimService : Service() {
         dx = (dx * cfg.gain).coerceIn(-cap, cap)
         dy = (dy * cfg.gain).coerceIn(-cap, cap)
 
-        Injector.swipe(cx, cy, cx + dx, cy + dy, 14)
+        val x1 = cx.toInt()
+        val y1 = cy.toInt()
+        val x2 = (cx + dx).toInt()
+        val y2 = (cy + dy).toInt()
+        Sh.exec("/system/bin/input swipe $x1 $y1 $x2 $y2 14")
         lastInject = now
     }
 
@@ -475,7 +407,6 @@ class AimService : Service() {
         var seen: Long = SystemClock.uptimeMillis()
     )
 
-    /** يكشف أشرطة الصحة الحمراء فوق رؤوس الخصوم. */
     private fun detect(pixels: IntArray, w: Int, h: Int, kx: Float, ky: Float): List<Bar> {
         val mask = BooleanArray(w * h)
         for (y in 0 until h) {
@@ -566,9 +497,5 @@ class AimService : Service() {
             list.removeAll { now - it.seen > 250 }
             return list
         }
-    }
-
-    private companion object {
-        const val CHANNEL = "aim"
     }
 }
