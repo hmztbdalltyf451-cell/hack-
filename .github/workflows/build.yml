@@ -86,34 +86,102 @@ jobs:
           print('java level ok')
           PY
 
+      - name: assets
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PY'
+          import glob, os
+          from PIL import Image, ImageDraw, ImageFilter
+
+          os.makedirs('assets/img', exist_ok=True)
+          os.makedirs('assets/audio', exist_ok=True)
+
+          exts = ('.jpg', '.jpeg', '.png', '.webp')
+          cands = []
+          for pat in ('icon.*', '1048191.*', 'logo.*'):
+              cands += [p for p in glob.glob(pat) if p.lower().endswith(exts)]
+
+          def procedural():
+              im = Image.new('RGB', (1024, 1024), (10, 30, 90))
+              d = ImageDraw.Draw(im)
+              for i in range(1024):
+                  c = (int(10 + 30 * i / 1024), int(40 + 120 * i / 1024), int(120 + 120 * i / 1024))
+                  d.line([(0, i), (1024, i)], fill=c)
+              for (x, y) in [(250, 250), (540, 250), (250, 540), (540, 540)]:
+                  d.rounded_rectangle([x, y, x + 240, y + 240], 30, fill=(120, 215, 255))
+              return im
+
+          if cands:
+              src = Image.open(cands[0]).convert('RGB')
+              W, H = src.size
+              print('icon source:', cands[0], src.size)
+              if abs(W / H - 16 / 9) < 0.15:
+                  cx, cy, half = int(W * 0.485), int(H * 0.51), int(H * 0.40)
+                  box = (max(0, cx - half), max(0, cy - half), min(W, cx + half), min(H, cy + half))
+                  sq = src.crop(box)
+              else:
+                  m = min(W, H)
+                  sq = src.crop(((W - m) // 2, (H - m) // 2, (W + m) // 2, (H + m) // 2))
+          else:
+              print('no icon source found, using generated icon')
+              sq = procedural()
+
+          def rounded(im, size, r=0.22):
+              im = im.resize((size, size), Image.LANCZOS).convert('RGBA')
+              mask = Image.new('L', (size * 4, size * 4), 0)
+              ImageDraw.Draw(mask).rounded_rectangle([0, 0, size * 4 - 1, size * 4 - 1], int(size * 4 * r), fill=255)
+              mask = mask.resize((size, size), Image.LANCZOS)
+              im.putalpha(mask)
+              return im
+
+          rounded(sq, 512).save('assets/img/logo.png')
+          sizes = {'mdpi': 48, 'hdpi': 72, 'xhdpi': 96, 'xxhdpi': 144, 'xxxhdpi': 192}
+          for k, v in sizes.items():
+              d = 'android/app/src/main/res/mipmap-%s' % k
+              os.makedirs(d, exist_ok=True)
+              rounded(sq, v).save(d + '/ic_launcher.png')
+          print('icons ok')
+          PY
+          for f in intro.mp3 intro.m4a intro.aac intro.ogg intro.wav; do
+            if [ -f "$f" ]; then cp "$f" "assets/audio/$f"; echo "intro audio: $f"; fi
+          done
+          ls assets/audio || true
+
       - name: audio
         run: |
           mkdir -p assets/audio
           python3 - <<'PY'
-          import wave, struct, math
+          import wave, struct, math, random
           SR = 22050
           def w(path, samples):
               with wave.open(path, 'w') as f:
                   f.setnchannels(1); f.setsampwidth(2); f.setframerate(SR)
                   f.writeframes(b''.join(struct.pack('<h', int(max(-1, min(1, s)) * 22000)) for s in samples))
-          def tone(freq, dur, amp=0.35, sweep=0.0):
+          def tone(freq, dur, amp=0.3, sweep=0.0, decay=6.0):
               n = int(SR * dur); out = []
               for i in range(n):
                   t = i / SR
-                  env = min(1.0, i / (SR * 0.008), (n - i) / (SR * 0.04))
+                  env = min(1.0, i / (SR * 0.005)) * math.exp(-decay * t / dur)
                   out.append(math.sin(2 * math.pi * (freq + sweep * t) * t) * amp * env)
               return out
-          w('assets/audio/tap.wav', tone(880, 0.06))
-          w('assets/audio/open.wav', tone(420, 0.18, 0.3, 400) + tone(900, 0.12, 0.22))
-          w('assets/audio/toggle.wav', tone(1200, 0.05, 0.3) + tone(700, 0.05, 0.25))
-          w('assets/audio/boost.wav', tone(200, 0.35, 0.34, 900))
-          w('assets/audio/boot.wav', tone(120, 0.9, 0.34, 500))
+          def mix(*parts):
+              n = max(len(p) for p in parts)
+              return [sum(p[i] for p in parts if i < len(p)) for i in range(n)]
+          def seq(*parts):
+              out = []
+              for p in parts: out += p
+              return out
+          w('assets/audio/tap.wav', tone(1500, 0.04, 0.25, 0, 7))
+          w('assets/audio/toggle.wav', seq(tone(1100, 0.05, 0.22, 0, 5), tone(1650, 0.07, 0.22, 0, 5)))
+          w('assets/audio/open.wav', seq(tone(660, 0.08, 0.22, 0, 4), tone(990, 0.14, 0.22, 0, 4)))
+          w('assets/audio/boost.wav', mix(tone(280, 0.45, 0.22, 900, 3), tone(560, 0.45, 0.10, 1800, 3)))
+          w('assets/audio/success.wav', seq(tone(784, 0.09, 0.22, 0, 4), tone(988, 0.09, 0.22, 0, 4), tone(1319, 0.22, 0.24, 0, 4)))
+          w('assets/audio/error.wav', seq(tone(300, 0.11, 0.25, 0, 3), tone(220, 0.18, 0.25, 0, 3)))
           amb = []
-          for i in range(int(SR * 8)):
+          for i in range(int(SR * 12)):
               t = i / SR
-              amb.append(0.11 * math.sin(2 * math.pi * 110 * t)
-                         + 0.055 * math.sin(2 * math.pi * 165 * t)
-                         + 0.035 * math.sin(2 * math.pi * 220 * t))
+              trem = 0.75 + 0.25 * math.sin(2 * math.pi * t / 6.0)
+              amb.append(trem * (0.07 * math.sin(2 * math.pi * 196 * t) + 0.05 * math.sin(2 * math.pi * 247 * t) + 0.04 * math.sin(2 * math.pi * 294 * t)))
           w('assets/audio/ambient_loop.wav', amb)
           PY
 
