@@ -16,7 +16,14 @@ object Shell {
     fun run(cmd: String): String {
         if (!ready()) return "shizuku_not_ready"
         return try {
-            val p = Shizuku.newProcess(arrayOf("sh", "-c", cmd), null, null)
+            val m = Shizuku::class.java.getDeclaredMethod(
+                "newProcess",
+                Array<String>::class.java,
+                Array<String>::class.java,
+                String::class.java
+            )
+            m.isAccessible = true
+            val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
             val out = p.inputStream.bufferedReader().readText()
             p.waitFor()
             out.ifBlank { "ok" }
