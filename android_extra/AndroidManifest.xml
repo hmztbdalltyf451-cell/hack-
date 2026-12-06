@@ -65,10 +65,6 @@
             android:exported="false"
             android:foregroundServiceType="mediaProjection"/>
 
-        <service
-            android:name=".InjectorService"
-            android:exported="false"/>
-
         <receiver
             android:name=".AdminReceiver"
             android:exported="true"
