@@ -76,10 +76,10 @@ data class AimCfg(
 }
 
 /**
- * غلاف Shizuku. shell دائم واحد + مسارات مطلقة، بلا UserService.
+ * غلاف Shizuku: shell دائم واحد + مسارات مطلقة.
  */
 object Sh {
-    private var proc: Process? = null
+    private var proc: java.lang.Process? = null
     private var stdin: BufferedWriter? = null
 
     fun ready(): Boolean = try {
@@ -88,7 +88,7 @@ object Sh {
         false
     }
 
-    private fun spawn(cmd: Array<String>): Process {
+    private fun spawn(cmd: Array<String>): java.lang.Process {
         val m: Method = Shizuku::class.java.getDeclaredMethod(
             "newProcess",
             Array<String>::class.java,
@@ -96,7 +96,7 @@ object Sh {
             String::class.java
         )
         m.isAccessible = true
-        return m.invoke(null, cmd, null, null) as Process
+        return m.invoke(null, cmd, null, null) as java.lang.Process
     }
 
     @Synchronized
@@ -126,7 +126,6 @@ object Sh {
         }
     }
 
-    /** أمر واحد مع قراءة الخرج (للاستعلامات فقط). */
     fun read(cmd: String): String = runCatching {
         val p = spawn(arrayOf("/system/bin/sh", "-c", cmd))
         val out = p.inputStream.bufferedReader().readText()
@@ -134,7 +133,7 @@ object Sh {
         out
     }.getOrDefault("")
 
-    fun stream(vararg cmd: String): Process = spawn(arrayOf(*cmd))
+    fun stream(vararg cmd: String): java.lang.Process = spawn(arrayOf(*cmd))
 
     @Synchronized
     fun close() {
@@ -182,7 +181,7 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
         live = true
         thread(isDaemon = true) {
             runCatching {
-                val p = Sh.stream("/system/bin/getevent", "-lt", dev)
+                val p: java.lang.Process = Sh.stream("/system/bin/getevent", "-lt", dev)
                 p.inputStream.bufferedReader().forEachLine { line ->
                     if (!live) return@forEachLine
                     val parts = line.trim().split(Regex("\\s+"))
@@ -209,9 +208,9 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
  */
 class AimService : Service() {
 
-    private companion object {
-        const val NID = 7311
-        const val CHANNEL = "aim"
+    companion object {
+        private const val NID = 7311
+        private const val CHANNEL = "aim"
         @Volatile var running = false
         private var tokenCode = 0
         private var tokenData: Intent? = null
