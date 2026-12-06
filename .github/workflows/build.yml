@@ -1,0 +1,93 @@
+name: infinex-build
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.24.5'
+          channel: stable
+          cache: true
+
+      - name: scaffold
+        run: |
+          mkdir -p /tmp/src
+          cp -r lib /tmp/src/
+          cp -r android_extra /tmp/src/
+          cp pubspec.yaml /tmp/src/
+          flutter create --platforms=android --org com.infinex --project-name hot60pro .
+          rm -rf test
+          cp -rf /tmp/src/lib/. lib/
+          cp -f /tmp/src/pubspec.yaml pubspec.yaml
+
+      - name: android
+        run: |
+          mkdir -p android/app/src/main/kotlin/com/infinex/hot60pro
+          mkdir -p android/app/src/main/res/xml
+          mkdir -p android/app/src/main/res/drawable
+          cp -f android_extra/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          cp -f android_extra/Core.kt android/app/src/main/kotlin/com/infinex/hot60pro/Core.kt
+          cp -f android_extra/MainActivity.kt android/app/src/main/kotlin/com/infinex/hot60pro/MainActivity.kt
+          cp -f android_extra/device_admin.xml android/app/src/main/res/xml/device_admin.xml
+          cp -f android_extra/launch_background.xml android/app/src/main/res/drawable/launch_background.xml
+          python3 - <<'PY'
+          p = 'android/app/build.gradle.kts'
+          s = open(p).read()
+          s = s.replace('minSdk = flutter.minSdkVersion', 'minSdk = 26')
+          s = s.replace('targetSdk = flutter.targetSdkVersion', 'targetSdk = 34')
+          s += '\n\ndependencies {\n    implementation("dev.rikka.shizuku:api:13.1.5")\n    implementation("dev.rikka.shizuku:provider:13.1.5")\n}\n'
+          open(p, 'w').write(s)
+          PY
+
+      - name: audio
+        run: |
+          mkdir -p assets/audio
+          python3 - <<'PY'
+          import wave, struct, math, os
+          SR = 22050
+          def w(path, samples):
+              with wave.open(path, 'w') as f:
+                  f.setnchannels(1); f.setsampwidth(2); f.setframerate(SR)
+                  f.writeframes(b''.join(struct.pack('<h', int(max(-1, min(1, s)) * 22000)) for s in samples))
+          def tone(freq, dur, amp=0.35, sweep=0.0):
+              n = int(SR * dur); out = []
+              for i in range(n):
+                  t = i / SR
+                  env = min(1.0, i / (SR * 0.008), (n - i) / (SR * 0.04))
+                  out.append(math.sin(2 * math.pi * (freq + sweep * t) * t) * amp * env)
+              return out
+          w('assets/audio/tap.wav', tone(880, 0.06))
+          w('assets/audio/open.wav', tone(420, 0.18, 0.3, 400) + tone(900, 0.12, 0.22))
+          w('assets/audio/toggle.wav', tone(1200, 0.05, 0.3) + tone(700, 0.05, 0.25))
+          w('assets/audio/boost.wav', tone(200, 0.35, 0.34, 900))
+          w('assets/audio/boot.wav', tone(120, 0.9, 0.34, 500))
+          amb = []
+          for i in range(int(SR * 8)):
+              t = i / SR
+              amb.append(0.11 * math.sin(2 * math.pi * 110 * t)
+                         + 0.055 * math.sin(2 * math.pi * 165 * t)
+                         + 0.035 * math.sin(2 * math.pi * 220 * t))
+          w('assets/audio/ambient_loop.wav', amb)
+          PY
+
+      - name: build
+        run: |
+          flutter pub get
+          flutter build apk --release --split-per-abi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: infinex-hot60pro
+          path: build/app/outputs/flutter-apk/*.apk
