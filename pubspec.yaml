@@ -1,7 +1,7 @@
 name: hot60pro
-description: infinex HOT 60 Pro
+description: Infinex game booster
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 environment:
   sdk: '>=3.4.0 <4.0.0'
 dependencies:
@@ -15,3 +15,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/audio/
+    - assets/img/
