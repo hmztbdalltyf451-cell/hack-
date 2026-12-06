@@ -452,7 +452,7 @@ class _GameState extends State<Game> {
                     spacing: 8,
                     runSpacing: 8,
                     children: _hz.map((v) {
-                      return Chip('$v', _h == v, () {
+                      return Chip2('$v', _h == v, () {
                         setState(() => _h = v);
                         Store.setHz(widget.name, v);
                       });
@@ -480,7 +480,7 @@ class _GameState extends State<Game> {
                       const Text('المدى', style: TextStyle(color: kDim, fontSize: 11)),
                       const SizedBox(height: 8),
                       Wrap(spacing: 8, children: ShotRange.values.map((r) {
-                        return Chip(rangeLabels[r]!, _r == r, () {
+                        return Chip2(rangeLabels[r]!, _r == r, () {
                           setState(() => _r = r);
                           Store.setRange(widget.name, r.name);
                           _push();
@@ -490,7 +490,7 @@ class _GameState extends State<Game> {
                       const Text('السلاح', style: TextStyle(color: kDim, fontSize: 11)),
                       const SizedBox(height: 8),
                       Wrap(spacing: 8, children: ShotWeapon.values.map((w) {
-                        return Chip(weaponLabels[w]!, _w == w, () {
+                        return Chip2(weaponLabels[w]!, _w == w, () {
                           setState(() => _w = w);
                           Store.setWeapon(widget.name, w.name);
                           _push();
