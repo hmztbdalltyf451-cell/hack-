@@ -42,6 +42,7 @@ jobs:
           mkdir -p android/app/src/main/res/drawable
           cp -f android_extra/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           cp -f android_extra/Core.kt android/app/src/main/kotlin/com/infinex/hot60pro/Core.kt
+          cp -f android_extra/Aim.kt android/app/src/main/kotlin/com/infinex/hot60pro/Aim.kt
           cp -f android_extra/MainActivity.kt android/app/src/main/kotlin/com/infinex/hot60pro/MainActivity.kt
           cp -f android_extra/device_admin.xml android/app/src/main/res/xml/device_admin.xml
           cp -f android_extra/launch_background.xml android/app/src/main/res/drawable/launch_background.xml
