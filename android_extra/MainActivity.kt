@@ -1,5 +1,6 @@
 package com.infinex.hot60pro
 
+import android.app.ActivityManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -8,13 +9,19 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.IBinder
+import android.os.StatFs
 import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
@@ -27,6 +34,8 @@ import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import rikka.shizuku.Shizuku
+import java.io.ByteArrayOutputStream
+import java.io.File
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -48,6 +57,7 @@ class MainActivity : FlutterActivity() {
                 "requestShizuku" -> {
                     if (!Shizuku.pingBinder()) { res.success(false); return@setMethodCallHandler }
                     if (Shizuku.checkSelfPermission() == 0) { res.success(true); return@setMethodCallHandler }
+                    if (Shizuku.shouldShowRequestPermissionRationale()) { res.success(false); return@setMethodCallHandler }
                     pending = res
                     Shizuku.requestPermission(4101)
                 }
@@ -108,9 +118,144 @@ class MainActivity : FlutterActivity() {
                     }.start()
                     res.success(true)
                 }
+                "shizukuInfo" -> bgRun(res) { shizukuInfo() }
+                "deviceInfo" -> bgRun(res) { deviceInfo() }
+                "installedApps" -> bgRun(res) { launchableApps() }
+                "appIcon" -> {
+                    val pkg = call.argument<String>("pkg") ?: ""
+                    bgRun(res) { appIcon(pkg) }
+                }
+                "shell" -> {
+                    val cmd = call.argument<String>("cmd") ?: ""
+                    bgRun(res) { Shell.run(cmd) }
+                }
+                "launchApp" -> {
+                    val pkg = call.argument<String>("pkg") ?: ""
+                    val li = packageManager.getLaunchIntentForPackage(pkg)
+                    if (li != null) {
+                        li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(li)
+                        res.success(true)
+                    } else res.success(false)
+                }
                 else -> res.notImplemented()
             }
         }
+    }
+
+    private fun bgRun(res: MethodChannel.Result, f: () -> Any?) {
+        Thread {
+            var v: Any? = null
+            try { v = f() } catch (_: Throwable) {}
+            runOnUiThread { try { res.success(v) } catch (_: Throwable) {} }
+        }.start()
+    }
+
+    private fun shizukuInfo(): Map<String, Any> {
+        var running = false
+        var granted = false
+        var uid = -1
+        var ver = -1
+        try { running = Shizuku.pingBinder() } catch (_: Throwable) {}
+        if (running) {
+            try { granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED } catch (_: Throwable) {}
+            try { uid = Shizuku.getUid() } catch (_: Throwable) {}
+            try { ver = Shizuku.getVersion() } catch (_: Throwable) {}
+        }
+        val installed = try {
+            packageManager.getPackageInfo("moe.shizuku.privileged.api", 0); true
+        } catch (_: Throwable) { false }
+        return mapOf(
+            "running" to running, "granted" to granted, "uid" to uid,
+            "version" to ver, "installed" to installed)
+    }
+
+    private fun cpuTemp(): Double {
+        try {
+            for (i in 0..40) {
+                val t = File("/sys/class/thermal/thermal_zone$i/type")
+                if (!t.exists()) continue
+                val type = t.readText().trim().lowercase()
+                if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") ||
+                    type.contains("mtktscpu") || type.contains("big")) {
+                    val v = File("/sys/class/thermal/thermal_zone$i/temp").readText().trim().toDouble()
+                    return if (v > 1000) v / 1000.0 else v
+                }
+            }
+        } catch (_: Throwable) {}
+        return -1.0
+    }
+
+    @Suppress("DEPRECATION")
+    private fun deviceInfo(): Map<String, Any> {
+        val m = HashMap<String, Any>()
+        val bi = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (bi != null) {
+            val lvl = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+            m["battery"] = if (lvl >= 0 && scale > 0) lvl * 100 / scale else -1
+            m["temp"] = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10.0
+            m["voltage"] = bi.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0)
+            val st = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            m["charging"] = st == BatteryManager.BATTERY_STATUS_CHARGING ||
+                st == BatteryManager.BATTERY_STATUS_FULL
+        }
+        try {
+            val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+            val cur = Math.abs(bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW).toLong())
+            m["currentMa"] = (if (cur > 20000L) cur / 1000L else cur).toInt()
+        } catch (_: Throwable) {}
+        try {
+            val am = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+            val mi = ActivityManager.MemoryInfo()
+            am.getMemoryInfo(mi)
+            m["ramTotal"] = mi.totalMem
+            m["ramFree"] = mi.availMem
+        } catch (_: Throwable) {}
+        try {
+            val sf = StatFs(Environment.getDataDirectory().path)
+            m["storTotal"] = sf.totalBytes
+            m["storFree"] = sf.availableBytes
+        } catch (_: Throwable) {}
+        try {
+            val d = windowManager.defaultDisplay
+            m["hz"] = d.refreshRate.toDouble()
+            m["rates"] = d.supportedModes.map { Math.round(it.refreshRate) }.distinct().sorted()
+        } catch (_: Throwable) {}
+        m["cpuTemp"] = cpuTemp()
+        m["model"] = Build.MODEL ?: ""
+        m["android"] = Build.VERSION.RELEASE ?: ""
+        m["sdk"] = Build.VERSION.SDK_INT
+        m["cores"] = Runtime.getRuntime().availableProcessors()
+        return m
+    }
+
+    @Suppress("DEPRECATION")
+    private fun launchableApps(): List<Map<String, String>> {
+        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val list = packageManager.queryIntentActivities(i, 0)
+        val out = ArrayList<Map<String, String>>()
+        val seen = HashSet<String>()
+        for (r in list) {
+            val pkg = r.activityInfo.packageName
+            if (pkg == packageName || !seen.add(pkg)) continue
+            out.add(mapOf("pkg" to pkg, "name" to r.loadLabel(packageManager).toString()))
+        }
+        return out
+    }
+
+    private fun appIcon(pkg: String): ByteArray? {
+        return try {
+            val d = packageManager.getApplicationIcon(pkg)
+            val size = 128
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(bmp)
+            d.setBounds(0, 0, size, size)
+            d.draw(c)
+            val bo = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 100, bo)
+            bo.toByteArray()
+        } catch (_: Throwable) { null }
     }
 
     private fun shellReady(): Boolean = try {

@@ -23,7 +23,7 @@ object Shell {
                 String::class.java
             )
             m.isAccessible = true
-            val p = m.invoke(null, arrayOf("sh", "-c", cmd), null, null) as Process
+            val p = m.invoke(null, arrayOf("sh", "-c", "($cmd) 2>&1"), null, null) as Process
             val out = p.inputStream.bufferedReader().readText()
             p.waitFor()
             out.ifBlank { "ok" }
