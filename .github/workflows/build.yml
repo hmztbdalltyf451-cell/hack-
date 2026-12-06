@@ -31,9 +31,12 @@ jobs:
           rm -rf test
           cp -rf /tmp/src/lib/. lib/
           cp -f /tmp/src/pubspec.yaml pubspec.yaml
+          test -d android/app || (echo "android scaffold missing" && exit 1)
+          ls android/app
 
       - name: android
         run: |
+          set -e
           mkdir -p android/app/src/main/kotlin/com/infinex/hot60pro
           mkdir -p android/app/src/main/res/xml
           mkdir -p android/app/src/main/res/drawable
@@ -42,20 +45,50 @@ jobs:
           cp -f android_extra/MainActivity.kt android/app/src/main/kotlin/com/infinex/hot60pro/MainActivity.kt
           cp -f android_extra/device_admin.xml android/app/src/main/res/xml/device_admin.xml
           cp -f android_extra/launch_background.xml android/app/src/main/res/drawable/launch_background.xml
+
           python3 - <<'PY'
-          p = 'android/app/build.gradle.kts'
+          import os, re, glob
+
+          cands = glob.glob('android/app/build.gradle*')
+          if not cands:
+              raise SystemExit('build.gradle not found: ' + str(os.listdir('android/app')))
+          p = cands[0]
           s = open(p).read()
-          s = s.replace('minSdk = flutter.minSdkVersion', 'minSdk = 26')
-          s = s.replace('targetSdk = flutter.targetSdkVersion', 'targetSdk = 34')
-          s += '\n\ndependencies {\n    implementation("dev.rikka.shizuku:api:13.1.5")\n    implementation("dev.rikka.shizuku:provider:13.1.5")\n}\n'
+          print('patching', p)
+
+          s = re.sub(r'minSdk\s*=\s*flutter\.minSdkVersion', 'minSdk = 26', s)
+          s = re.sub(r'minSdkVersion\s+flutter\.minSdkVersion', 'minSdkVersion 26', s)
+          s = re.sub(r'targetSdk\s*=\s*flutter\.targetSdkVersion', 'targetSdk = 34', s)
+          s = re.sub(r'targetSdkVersion\s+flutter\.targetSdkVersion', 'targetSdkVersion 34', s)
+
+          if not re.search(r'minSdk', s):
+              s = s.replace('defaultConfig {', 'defaultConfig {\n        minSdk = 26\n        targetSdk = 34\n', 1)
+
+          if 'dev.rikka.shizuku' not in s:
+              s += '\n\ndependencies {\n    implementation "dev.rikka.shizuku:api:13.1.5"\n    implementation "dev.rikka.shizuku:provider:13.1.5"\n}\n'
+
           open(p, 'w').write(s)
+          assert 'dev.rikka.shizuku' in open(p).read()
+          print('gradle patched ok')
+          PY
+
+          python3 - <<'PY'
+          import glob, re
+          p = glob.glob('android/app/build.gradle*')[0]
+          s = open(p).read()
+          s = re.sub(r"sourceCompatibility\s*=\s*JavaVersion\.VERSION_1_8", 'sourceCompatibility = JavaVersion.VERSION_17', s)
+          s = re.sub(r"targetCompatibility\s*=\s*JavaVersion\.VERSION_1_8", 'targetCompatibility = JavaVersion.VERSION_17', s)
+          s = re.sub(r"jvmTarget\s*=\s*'1\.8'", "jvmTarget = '17'", s)
+          s = re.sub(r'jvmTarget\s*=\s*"1\.8"', 'jvmTarget = "17"', s)
+          open(p, 'w').write(s)
+          print('java level ok')
           PY
 
       - name: audio
         run: |
           mkdir -p assets/audio
           python3 - <<'PY'
-          import wave, struct, math, os
+          import wave, struct, math
           SR = 22050
           def w(path, samples):
               with wave.open(path, 'w') as f:
