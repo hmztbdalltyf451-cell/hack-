@@ -15,6 +15,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
@@ -42,6 +43,7 @@ import kotlin.math.sin
 class MainActivity : FlutterActivity() {
     private val ch = "infinex/core"
     private var pending: MethodChannel.Result? = null
+    private var wantAim = false
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, grant ->
         pending?.success(grant == 0)
@@ -51,38 +53,67 @@ class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
         Shizuku.addRequestPermissionResultListener(permListener)
+
+        if (intent?.getBooleanExtra("aimStart", false) == true) {
+            intent?.removeExtra("aimStart")
+            wantAim = true
+            requestCapture()
+        }
+
         MethodChannel(engine.dartExecutor.binaryMessenger, ch).setMethodCallHandler { call, res ->
             when (call.method) {
                 "shizukuState" -> res.success(shellReady())
                 "requestShizuku" -> {
-                    if (!Shizuku.pingBinder()) { res.success(false); return@setMethodCallHandler }
-                    if (Shizuku.checkSelfPermission() == 0) { res.success(true); return@setMethodCallHandler }
-                    if (Shizuku.shouldShowRequestPermissionRationale()) { res.success(false); return@setMethodCallHandler }
+                    if (!Shizuku.pingBinder()) {
+                        res.success(false)
+                        return@setMethodCallHandler
+                    }
+                    if (Shizuku.checkSelfPermission() == 0) {
+                        res.success(true)
+                        return@setMethodCallHandler
+                    }
+                    if (Shizuku.shouldShowRequestPermissionRationale()) {
+                        res.success(false)
+                        return@setMethodCallHandler
+                    }
                     pending = res
                     Shizuku.requestPermission(4101)
                 }
                 "overlayGranted" -> res.success(Settings.canDrawOverlays(this))
                 "requestOverlay" -> {
-                    startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")))
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
                     res.success(true)
                 }
                 "requestNotif" -> {
-                    if (Build.VERSION.SDK_INT >= 33)
-                        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4102)
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        requestPermissions(
+                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 4102
+                        )
+                    }
                     res.success(true)
                 }
                 "requestBattery" -> {
-                    startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                        Uri.parse("package:$packageName")))
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
                     res.success(true)
                 }
                 "isAdmin" -> res.success(adminActive())
                 "requestAdmin" -> {
                     val c = ComponentName(this, AdminReceiver::class.java)
-                    startActivity(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
-                        .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, c)
-                        .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "يمنع الحذف بالخطأ"))
+                    startActivity(
+                        Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN)
+                            .putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, c)
+                            .putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "يمنع الحذف بالخطأ")
+                    )
                     res.success(true)
                 }
                 "startOverlay" -> {
@@ -102,8 +133,9 @@ class MainActivity : FlutterActivity() {
                     res.success(true)
                 }
                 "fire" -> {
-                    startForegroundService(Intent(this, OverlayService::class.java)
-                        .setAction("fire"))
+                    startForegroundService(
+                        Intent(this, OverlayService::class.java).setAction("fire")
+                    )
                     res.success(true)
                 }
                 "killBackground" -> {
@@ -116,6 +148,37 @@ class MainActivity : FlutterActivity() {
                         Shell.run("pm trim-caches 4096M")
                         Shell.run("cmd activity idle-maintenance")
                     }.start()
+                    res.success(true)
+                }
+                "aim.requestCapture" -> {
+                    wantAim = true
+                    requestCapture()
+                    res.success(true)
+                }
+                "aim.start" -> {
+                    val cfg = AimCfg.load(this)
+                    call.argument<String>("weapon")?.let { cfg.weapon = it }
+                    call.argument<String>("distance")?.let { cfg.distance = it }
+                    call.argument<Int>("leadMs")?.let { cfg.leadMs = it }
+                    call.argument<Int>("windowMs")?.let { cfg.windowMs = it }
+                    call.argument<Double>("gain")?.let { cfg.gain = it.toFloat() }
+                    call.argument<Double>("neckK")?.let { cfg.neckK = it.toFloat() }
+                    call.argument<Double>("biasK")?.let { cfg.biasK = it.toFloat() }
+                    AimCfg.save(this, cfg)
+                    wantAim = true
+                    if (AimService.hasToken) AimService.start(this) else requestCapture()
+                    res.success(true)
+                }
+                "aim.update" -> {
+                    val cfg = AimCfg.load(this)
+                    call.argument<Double>("gain")?.let { cfg.gain = it.toFloat() }
+                    call.argument<Int>("leadMs")?.let { cfg.leadMs = it }
+                    call.argument<Int>("windowMs")?.let { cfg.windowMs = it }
+                    AimCfg.save(this, cfg)
+                    res.success(true)
+                }
+                "aim.stop" -> {
+                    AimService.stop(this)
                     res.success(true)
                 }
                 "shizukuInfo" -> bgRun(res) { shizukuInfo() }
@@ -136,17 +199,48 @@ class MainActivity : FlutterActivity() {
                         li.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         startActivity(li)
                         res.success(true)
-                    } else res.success(false)
+                    } else {
+                        res.success(false)
+                    }
                 }
                 else -> res.notImplemented()
             }
         }
     }
 
+    private fun requestCapture() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_CAPTURE)
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_CAPTURE) return
+        if (resultCode == RESULT_OK && data != null) {
+            AimService.setToken(resultCode, data)
+            AimService.start(this)
+        } else {
+            Toast.makeText(this, "تم رفض التقاط الشاشة", Toast.LENGTH_SHORT).show()
+        }
+        wantAim = false
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra("aimStart", false)) {
+            intent.removeExtra("aimStart")
+            wantAim = true
+            requestCapture()
+        }
+    }
+
     private fun bgRun(res: MethodChannel.Result, f: () -> Any?) {
         Thread {
             var v: Any? = null
-            try { v = f() } catch (_: Throwable) {}
+            try {
+                v = f()
+            } catch (_: Throwable) {
+            }
             runOnUiThread { try { res.success(v) } catch (_: Throwable) {} }
         }.start()
     }
@@ -158,16 +252,22 @@ class MainActivity : FlutterActivity() {
         var ver = -1
         try { running = Shizuku.pingBinder() } catch (_: Throwable) {}
         if (running) {
-            try { granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED } catch (_: Throwable) {}
+            try {
+                granted = Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
+            } catch (_: Throwable) {}
             try { uid = Shizuku.getUid() } catch (_: Throwable) {}
             try { ver = Shizuku.getVersion() } catch (_: Throwable) {}
         }
         val installed = try {
-            packageManager.getPackageInfo("moe.shizuku.privileged.api", 0); true
-        } catch (_: Throwable) { false }
+            packageManager.getPackageInfo("moe.shizuku.privileged.api", 0)
+            true
+        } catch (_: Throwable) {
+            false
+        }
         return mapOf(
             "running" to running, "granted" to granted, "uid" to uid,
-            "version" to ver, "installed" to installed)
+            "version" to ver, "installed" to installed
+        )
     }
 
     private fun cpuTemp(): Double {
@@ -177,7 +277,8 @@ class MainActivity : FlutterActivity() {
                 if (!t.exists()) continue
                 val type = t.readText().trim().lowercase()
                 if (type.contains("cpu") || type.contains("soc") || type.contains("tsens") ||
-                    type.contains("mtktscpu") || type.contains("big")) {
+                    type.contains("mtktscpu") || type.contains("big")
+                ) {
                     val v = File("/sys/class/thermal/thermal_zone$i/temp").readText().trim().toDouble()
                     return if (v > 1000) v / 1000.0 else v
                 }
@@ -255,12 +356,16 @@ class MainActivity : FlutterActivity() {
             val bo = ByteArrayOutputStream()
             bmp.compress(Bitmap.CompressFormat.PNG, 100, bo)
             bo.toByteArray()
-        } catch (_: Throwable) { null }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun shellReady(): Boolean = try {
         Shizuku.pingBinder() && Shizuku.checkSelfPermission() == 0
-    } catch (e: Throwable) { false }
+    } catch (e: Throwable) {
+        false
+    }
 
     private fun adminActive(): Boolean {
         val dpm = getSystemService(DEVICE_POLICY_SERVICE) as DevicePolicyManager
@@ -270,6 +375,10 @@ class MainActivity : FlutterActivity() {
     override fun onDestroy() {
         Shizuku.removeRequestPermissionResultListener(permListener)
         super.onDestroy()
+    }
+
+    private companion object {
+        const val REQ_CAPTURE = 9001
     }
 }
 
@@ -290,6 +399,7 @@ class OverlayService : Service() {
     private var cross: View? = null
     private var handle: View? = null
     private var panel: View? = null
+    private var aim: AimCfg = AimCfg()
     private var rf = 0.86f
     private var ry = 0.80f
     private var crx = 0.5f
@@ -300,6 +410,11 @@ class OverlayService : Service() {
     override fun onCreate() {
         super.onCreate()
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        aim = AimCfg.load(this)
+        rf = aim.fireX
+        ry = aim.fireY
+        crx = aim.crossX
+        cry = aim.crossY
         startForeground(9, notif())
         addCross()
         addHandle()
@@ -320,12 +435,14 @@ class OverlayService : Service() {
     private fun notif(): Notification {
         val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
         nm.createNotificationChannel(
-            NotificationChannel("h", "infinex", NotificationManager.IMPORTANCE_LOW))
+            NotificationChannel("h", "infinex", NotificationManager.IMPORTANCE_LOW)
+        )
         return Notification.Builder(this, "h")
             .setContentTitle("infinex HOT 60 Pro")
-            .setContentText("المحرك شغال — اسحب التقاطع لمستوى الرأس")
+            .setContentText("اسحب التقاطع لمستوى الرقبة ثم شغّل التصويب")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
-            .setOngoing(true).build()
+            .setOngoing(true)
+            .build()
     }
 
     private fun lp(touch: Boolean) = WindowManager.LayoutParams(
@@ -335,10 +452,13 @@ class OverlayService : Service() {
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             (if (touch) 0 else WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
-        PixelFormat.TRANSLUCENT)
+        PixelFormat.TRANSLUCENT
+    )
 
     private fun bg(c: Int, r: Float) = GradientDrawable().apply {
-        setColor(c); cornerRadius = r; setStroke(2, Color.argb(120, 0, 210, 255))
+        setColor(c)
+        cornerRadius = r
+        setStroke(2, Color.argb(120, 0, 210, 255))
     }
 
     private fun px(v: Float, total: Int) = (v * total).toInt()
@@ -346,56 +466,86 @@ class OverlayService : Service() {
     private fun addCross() {
         val v = CrosshairView(this)
         val p = lp(true)
-        p.width = 130; p.height = 130
+        p.width = 130
+        p.height = 130
         p.gravity = Gravity.TOP or Gravity.START
-        var ox = 0; var oy = 0
+        var ox = 0
+        var oy = 0
         p.x = px(crx, resources.displayMetrics.widthPixels) - 65
         p.y = px(cry, resources.displayMetrics.heightPixels) - 65
         v.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { ox = p.x - e.rawX.toInt(); oy = p.y - e.rawY.toInt(); true }
+                MotionEvent.ACTION_DOWN -> {
+                    ox = p.x - e.rawX.toInt()
+                    oy = p.y - e.rawY.toInt()
+                    true
+                }
                 MotionEvent.ACTION_MOVE -> {
-                    p.x = e.rawX.toInt() + ox; p.y = e.rawY.toInt() + oy
-                    wm.updateViewLayout(v, p); true
+                    p.x = e.rawX.toInt() + ox
+                    p.y = e.rawY.toInt() + oy
+                    wm.updateViewLayout(v, p)
+                    true
                 }
                 MotionEvent.ACTION_UP -> {
                     val dm = resources.displayMetrics
                     crx = p.x.toFloat() / dm.widthPixels
                     cry = p.y.toFloat() / dm.heightPixels
+                    aim.crossX = crx
+                    aim.crossY = cry
+                    AimCfg.save(this, aim)
                     true
                 }
                 else -> false
             }
         }
-        wm.addView(v, p); cross = v
+        wm.addView(v, p)
+        cross = v
     }
 
     private fun addHandle() {
         val tv = TextView(this)
-        tv.text = "≡"; tv.setTextColor(Color.WHITE); tv.textSize = 20f
-        tv.gravity = Gravity.CENTER; tv.background = bg(Color.argb(200, 8, 20, 40), 200f)
+        tv.text = "≡"
+        tv.setTextColor(Color.WHITE)
+        tv.textSize = 20f
+        tv.gravity = Gravity.CENTER
+        tv.background = bg(Color.argb(200, 8, 20, 40), 200f)
         val p = lp(true)
-        p.width = 130; p.height = 130
-        p.gravity = Gravity.TOP or Gravity.START; p.x = 30; p.y = 300
-        var ox = 0; var oy = 0
+        p.width = 130
+        p.height = 130
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = 30
+        p.y = 300
+        var ox = 0
+        var oy = 0
         tv.setOnTouchListener { _, e ->
             when (e.action) {
-                MotionEvent.ACTION_DOWN -> { ox = p.x - e.rawX.toInt(); oy = p.y - e.rawY.toInt(); true }
-                MotionEvent.ACTION_MOVE -> {
-                    p.x = e.rawX.toInt() + ox; p.y = e.rawY.toInt() + oy
-                    wm.updateViewLayout(tv, p); true
+                MotionEvent.ACTION_DOWN -> {
+                    ox = p.x - e.rawX.toInt()
+                    oy = p.y - e.rawY.toInt()
+                    true
                 }
-                MotionEvent.ACTION_UP -> { toggle(); true }
+                MotionEvent.ACTION_MOVE -> {
+                    p.x = e.rawX.toInt() + ox
+                    p.y = e.rawY.toInt() + oy
+                    wm.updateViewLayout(tv, p)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    toggle()
+                    true
+                }
                 else -> false
             }
         }
-        wm.addView(tv, p); handle = tv
+        wm.addView(tv, p)
+        handle = tv
     }
 
     private fun toggle() {
         if (panel != null) {
             try { wm.removeView(panel) } catch (_: Throwable) {}
-            panel = null; return
+            panel = null
+            return
         }
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -403,22 +553,48 @@ class OverlayService : Service() {
         root.background = bg(Color.argb(228, 4, 10, 22), 26f)
         root.addView(btn("🎯 طلقة رأس") { fire() })
         root.addView(btn("×3 رشقة") { fire(3) })
+        root.addView(btn("⚡ تشغيل التصويب") { startAim() })
+        root.addView(btn("■ إيقاف التصويب") { stopAim() })
         root.addView(btn("📍 تهيئة زر الإطلاق") { calib() })
         root.addView(btn("✖ إغلاق") { stopSelf() })
         val p = lp(true)
-        p.gravity = Gravity.TOP or Gravity.START; p.x = 30; p.y = 460
-        wm.addView(root, p); panel = root
+        p.gravity = Gravity.TOP or Gravity.START
+        p.x = 30
+        p.y = 460
+        wm.addView(root, p)
+        panel = root
     }
 
     private fun btn(t: String, f: () -> Unit): TextView {
         val v = TextView(this)
-        v.text = t; v.textSize = 12f; v.setTextColor(Color.WHITE)
-        v.gravity = Gravity.CENTER; v.setPadding(14, 16, 14, 16)
+        v.text = t
+        v.textSize = 12f
+        v.setTextColor(Color.WHITE)
+        v.gravity = Gravity.CENTER
+        v.setPadding(14, 16, 14, 16)
         v.background = bg(Color.argb(150, 12, 28, 52), 16f)
         v.setOnClickListener { f() }
-        val lp = LinearLayout.LayoutParams(-1, -2); lp.topMargin = 8
+        val lp = LinearLayout.LayoutParams(-1, -2)
+        lp.topMargin = 8
         v.layoutParams = lp
         return v
+    }
+
+    private fun startAim() {
+        if (!Shell.ready()) {
+            Toast.makeText(this, "صلاحية Shizuku ناقصة", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val i = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("aimStart", true)
+        startActivity(i)
+        Toast.makeText(this, "وافق على التقاط الشاشة", Toast.LENGTH_LONG).show()
+    }
+
+    private fun stopAim() {
+        AimService.stop(this)
+        Toast.makeText(this, "تم إيقاف التصويب", Toast.LENGTH_SHORT).show()
     }
 
     private fun calib() {
@@ -430,12 +606,17 @@ class OverlayService : Service() {
         val cover = View(this)
         cover.setBackgroundColor(Color.argb(70, 0, 0, 0))
         val p = lp(true)
-        p.width = -1; p.height = -1; p.gravity = Gravity.TOP or Gravity.START
+        p.width = -1
+        p.height = -1
+        p.gravity = Gravity.TOP or Gravity.START
         cover.setOnTouchListener { _, e ->
             if (e.action == MotionEvent.ACTION_UP) {
                 val dm = resources.displayMetrics
                 rf = e.rawX / dm.widthPixels
                 ry = e.rawY / dm.heightPixels
+                aim.fireX = rf
+                aim.fireY = ry
+                AimCfg.save(this, aim)
                 Toast.makeText(this, "تم", Toast.LENGTH_SHORT).show()
                 try { wm.removeView(cover) } catch (_: Throwable) {}
             }
@@ -446,7 +627,8 @@ class OverlayService : Service() {
 
     private fun fire(times: Int = cfg.repeat) {
         if (!Shell.ready()) {
-            Toast.makeText(this, "صلاحية Shizuku ناقصة", Toast.LENGTH_SHORT).show(); return
+            Toast.makeText(this, "صلاحية Shizuku ناقصة", Toast.LENGTH_SHORT).show()
+            return
         }
         val dm = resources.displayMetrics
         val fx = px(rf, dm.widthPixels)
