@@ -47,7 +47,7 @@ class App extends StatelessWidget {
           colorScheme: const ColorScheme.dark(primary: kBlue, secondary: kCyan),
           splashFactory: NoSplash.splashFactory,
         ),
-        navigatorObservers: const [_AimNav()],
+        navigatorObservers: [_AimNav()],
         builder: (ctx, child) => Directionality(
           textDirection: TextDirection.rtl,
           child: Stack(
@@ -76,19 +76,25 @@ class App extends StatelessWidget {
 
 /// يفتح زر الوضع الفائق داخل شاشة الإعدادات فقط.
 class _AimNav extends NavigatorObserver {
-  const _AimNav();
-
   static final ValueNotifier<bool> settingsOpen = ValueNotifier<bool>(false);
 
   void _eval(Route<dynamic>? r) {
     var v = false;
-    if (r is PageRoute) {
+    final ctx = r?.navigator?.context ?? navigator?.context;
+    if (ctx != null) {
       try {
-        final ctx = r.navigator?.context ?? navigator?.context;
-        if (ctx != null) v = r.builder(ctx) is SettingsPage;
+        if (r is MaterialPageRoute) {
+          v = r.builder(ctx) is SettingsPage;
+        } else if (r is PageRouteBuilder) {
+          v = r.pageBuilder(
+                  ctx, const AlwaysStoppedAnimation<double>(1), const AlwaysStoppedAnimation<double>(1)) is
+              SettingsPage;
+        }
       } catch (_) {}
     }
-    settingsOpen.value = v;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      settingsOpen.value = v;
+    });
   }
 
   @override
