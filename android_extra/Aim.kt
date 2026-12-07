@@ -3,6 +3,7 @@ package com.infinex.hot60pro
 import android.app.*
 import android.content.*
 import android.content.res.Configuration
+import android.graphics.Point
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
 import android.media.Image
@@ -10,12 +11,14 @@ import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.*
+import android.view.WindowManager
 import rikka.shizuku.Shizuku
 import java.io.BufferedWriter
 import java.lang.reflect.Method
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.min
 
 data class AimCfg(
     var weapon: String = "AR",
@@ -24,9 +27,9 @@ data class AimCfg(
     var fireY: Float = 0.80f,
     var crossX: Float = 0.5f,
     var crossY: Float = 0.40f,
-    var radius: Float = 0.18f,
-    var neckK: Float = 0.55f,
-    var biasK: Float = 0.10f,
+    var radius: Float = 0.20f,
+    var headLift: Float = 0.55f,
+    var bodyLift: Float = 0.05f,
     var gain: Float = 0.92f,
     var maxStep: Float = 0.09f,
     var leadMs: Int = 85,
@@ -48,9 +51,9 @@ data class AimCfg(
                 fireY = p.getFloat("fy", 0.80f),
                 crossX = p.getFloat("cx", 0.5f),
                 crossY = p.getFloat("cy", 0.40f),
-                radius = p.getFloat("r", 0.18f),
-                neckK = p.getFloat("nk", 0.55f),
-                biasK = p.getFloat("bk", 0.10f),
+                radius = p.getFloat("r", 0.20f),
+                headLift = p.getFloat("hl", 0.55f),
+                bodyLift = p.getFloat("bl", 0.05f),
                 gain = p.getFloat("g", 0.92f),
                 maxStep = p.getFloat("ms", 0.09f),
                 leadMs = p.getInt("lm", 85),
@@ -68,7 +71,7 @@ data class AimCfg(
                 .putFloat("fx", a.fireX).putFloat("fy", a.fireY)
                 .putFloat("cx", a.crossX).putFloat("cy", a.crossY)
                 .putFloat("r", a.radius)
-                .putFloat("nk", a.neckK).putFloat("bk", a.biasK)
+                .putFloat("hl", a.headLift).putFloat("bl", a.bodyLift)
                 .putFloat("g", a.gain).putFloat("ms", a.maxStep)
                 .putInt("lm", a.leadMs).putInt("wm", a.windowMs)
                 .putInt("rm", a.repeatMs).putFloat("dz", a.deadzone)
@@ -77,9 +80,6 @@ data class AimCfg(
     }
 }
 
-/**
- * غلاف Shizuku: shell دائم واحد + مسارات مطلقة.
- */
 object Sh {
     private var proc: java.lang.Process? = null
     private var stdin: BufferedWriter? = null
@@ -146,10 +146,6 @@ object Sh {
     }
 }
 
-/**
- * يرصد ضغطة الإطلاق من طبقة اللمس الخام.
- * يدعم الصيغة المسمّاة (getevent -l: DOWN/UP) والصيغة الرقمية.
- */
 class TapWatch(private val onDown: (Float, Float) -> Unit) {
     @Volatile private var live = false
     private var maxX = 1f
@@ -229,9 +225,6 @@ class TapWatch(private val onDown: (Float, Float) -> Unit) {
     }
 }
 
-/**
- * خدمة التحليل البصري. بلا أي نافذة عائمة — إشعار فقط.
- */
 class AimService : Service() {
 
     companion object {
@@ -239,6 +232,7 @@ class AimService : Service() {
         private const val CHANNEL = "aim"
         private const val TITLE = "Infinex — الوضع الفائق"
         private const val TEXT = "الوضع الفائق يعمل 💀"
+        private const val DEAD = "الالتقاط توقف — اضغط للإعادة"
         @Volatile var running = false
         private var tokenCode = 0
         private var tokenData: Intent? = null
@@ -279,13 +273,16 @@ class AimService : Service() {
     private var busy = false
     private var shot = 0
     private var stopping = false
+    private var ht: HandlerThread? = null
+    private var hh: Handler? = null
 
     private val pcb = object : MediaProjection.Callback() {
         override fun onStop() {
             if (stopping) return
             running = false
             clearToken()
-            notify("توقف الالتقاط — أعد التشغيل")
+            closeCapture()
+            notify(DEAD)
         }
     }
 
@@ -297,16 +294,10 @@ class AimService : Service() {
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "الوضع الفائق", NotificationManager.IMPORTANCE_LOW)
         )
-        val n = build(TEXT)
+        startFore(TEXT)
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(
-                NID, n,
-                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            )
-        } else {
-            startForeground(NID, n)
-        }
+        ht = HandlerThread("aim-frames").also { it.start() }
+        hh = Handler(ht!!.looper)
 
         readMetrics()
 
@@ -322,10 +313,16 @@ class AimService : Service() {
         }
 
         openCapture()
-        running = true
     }
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_NOT_STICKY
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (tokenData != null && projection == null) {
+            readMetrics()
+            openCapture()
+            notify(TEXT)
+        }
+        return START_NOT_STICKY
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -342,7 +339,20 @@ class AimService : Service() {
         closeCapture()
         Sh.close()
         clearToken()
+        hh = null
+        ht?.quitSafely()
+        ht = null
         super.onDestroy()
+    }
+
+    private fun rearm(): PendingIntent {
+        val i = Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra("aimStart", true)
+        return PendingIntent.getActivity(
+            this, 77, i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun build(text: String): Notification =
@@ -352,7 +362,20 @@ class AimService : Service() {
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setContentIntent(rearm())
             .build()
+
+    private fun startFore(text: String) {
+        val n = build(text)
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NID, n,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+        } else {
+            startForeground(NID, n)
+        }
+    }
 
     private fun notify(text: String) {
         runCatching {
@@ -360,13 +383,27 @@ class AimService : Service() {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun realSize(): IntArray {
+        val p = Point()
+        runCatching {
+            (getSystemService(WINDOW_SERVICE) as WindowManager).defaultDisplay.getRealSize(p)
+        }
+        return intArrayOf(
+            if (p.x > 0) p.x else screenW,
+            if (p.y > 0) p.y else screenH
+        )
+    }
+
     private fun readMetrics() {
-        val dm = resources.displayMetrics
-        screenW = dm.widthPixels
-        screenH = dm.heightPixels
-        val k = (screenW / 480f).coerceAtLeast(1f)
+        val r = realSize()
+        screenW = r[0]
+        screenH = r[1]
+        val long = maxOf(screenW, screenH)
+        val short = minOf(screenW, screenH)
+        val k = (long / 480f).coerceAtLeast(1f)
         capW = 480
-        capH = (screenH / k).toInt().coerceIn(240, 1200)
+        capH = (short / k).toInt().coerceIn(240, 1200)
     }
 
     private fun closeCapture() {
@@ -378,7 +415,6 @@ class AimService : Service() {
         projection = null
     }
 
-    /** يفتح MediaProjection مرة واحدة فقط لكل رمز (Android 14 يمنع إعادة الاستخدام). */
     private fun openCapture() {
         closeCapture()
         val data = tokenData ?: return
@@ -394,28 +430,29 @@ class AimService : Service() {
             return
         }
         runCatching { projection!!.registerCallback(pcb, Handler(Looper.getMainLooper())) }
+        running = true
         mirror()
     }
 
-    /** يعيد بناء المرآة فقط (بلا استهلاك الرمز) — يُستخدم عند تغيير الاتجاه. */
     private fun mirror() {
         val p = projection ?: return
         runCatching { reader?.close() }
         runCatching { display?.release() }
         reader = ImageReader.newInstance(capW, capH, android.graphics.PixelFormat.RGBA_8888, 2)
-        display = runCatching {
+        val made = runCatching {
             p.createVirtualDisplay(
                 "infinex-aim", capW, capH, resources.displayMetrics.densityDpi,
                 DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, reader!!.surface, null, null
             )
         }.getOrNull()
-        if (display == null) {
-            notify("تعذر إنشاء المرآة")
+        if (made == null) {
+            hh?.postDelayed({ if (projection != null) mirror() }, 400)
             return
         }
+        display = made
         reader!!.setOnImageAvailableListener({ r ->
             runCatching { r.acquireLatestImage()?.let { onFrame(it) } }
-        }, Handler(Looper.getMainLooper()))
+        }, hh)
     }
 
     private fun onFrame(image: Image) {
@@ -448,33 +485,38 @@ class AimService : Service() {
 
     private fun analyse(pixels: IntArray, w: Int, h: Int) {
         val now = SystemClock.uptimeMillis()
-        val bars = detect(pixels, w, h, screenW / w.toFloat(), screenH / h.toFloat())
+        val rs = realSize()
+        val sw = rs[0].toFloat()
+        val sh = rs[1].toFloat()
+        val s = min(sw, sh)
+
+        val bars = detect(pixels, w, h, sw / w.toFloat(), sh / h.toFloat())
         val targets = tracker.update(bars, now)
         if (now > fireUntil) return
 
-        val cx = screenW * cfg.crossX
-        val cy = screenH * cfg.crossY
+        val cx = sw * cfg.crossX
+        val cy = sh * cfg.crossY
         val target = targets
-            .filter { it.bottom > cy - screenW * 0.10f }
+            .filter { it.bottom > cy - s * 0.12f }
             .minByOrNull { hypot(it.cx - cx, it.bottom - cy) } ?: return
         if (now - lastInject < cfg.repeatMs) return
 
-        // 85% رأس (أعلى الشريط) و15% رقبة — نسبية حسب headChance
+        // 85% رأس: فوق الشريط. 15% صدر: عند حدّه السفلي.
         shot++
-        val head = (shot * 100 % 100) < cfg.headChance || shot % 100 == 1
-        val aimY = target.bottom + target.w * (if (head) 0f else cfg.neckK) + target.w * cfg.biasK
+        val head = (shot % 100) < cfg.headChance || shot % 100 == 1
+        val aimY = target.bottom - target.w * (if (head) cfg.headLift else cfg.bodyLift)
 
         var dx = target.cx - cx
         var dy = aimY - cy
-        if (hypot(dx, dy) > screenW * cfg.radius) return
+        if (hypot(dx, dy) > s * cfg.radius) return
 
         dy += target.vy * (cfg.leadMs / 1000f)
         if (target.mode == Mode.JUMP) dy -= target.w * cfg.jumpLift
 
-        val dead = screenW * cfg.deadzone
+        val dead = s * cfg.deadzone
         if (abs(dx) < dead && abs(dy) < dead) return
 
-        val cap = screenW * cfg.maxStep
+        val cap = s * cfg.maxStep
         dx = (dx * cfg.gain).coerceIn(-cap, cap)
         dy = (dy * cfg.gain).coerceIn(-cap, cap)
 
@@ -555,7 +597,7 @@ class AimService : Service() {
             val bh = maxY - minY + 1
             if (count < 25 || bw < 8) continue
             val aspect = bw.toFloat() / bh
-            if (aspect < 1.5f || aspect > 16f) continue
+            if (aspect < 1.2f || aspect > 20f) continue
             out.add(Bar((minX + maxX) / 2f * kx, maxY * ky, bw * kx))
         }
         return out
