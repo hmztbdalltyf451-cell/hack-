@@ -162,8 +162,6 @@ class MainActivity : FlutterActivity() {
                     call.argument<Int>("leadMs")?.let { cfg.leadMs = it }
                     call.argument<Int>("windowMs")?.let { cfg.windowMs = it }
                     call.argument<Double>("gain")?.let { cfg.gain = it.toFloat() }
-                    call.argument<Double>("neckK")?.let { cfg.neckK = it.toFloat() }
-                    call.argument<Double>("biasK")?.let { cfg.biasK = it.toFloat() }
                     AimCfg.save(this, cfg)
                     wantAim = true
                     if (AimService.hasToken) AimService.start(this) else requestCapture()
