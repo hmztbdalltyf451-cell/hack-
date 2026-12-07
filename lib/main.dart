@@ -58,10 +58,10 @@ class App extends StatelessWidget {
                   valueListenable: _AimNav.settingsOpen,
                   builder: (_, on, __) => on
                       ? Align(
-                          alignment: Alignment.bottomCenter,
+                          alignment: Alignment.bottomLeft,
                           child: Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),
-                            child: const AimTile(),
+                            padding: const EdgeInsets.only(left: 12, bottom: 104),
+                            child: SizedBox(width: 262, child: const AimTile()),
                           ),
                         )
                       : const SizedBox.shrink(),
@@ -86,8 +86,8 @@ class _AimNav extends NavigatorObserver {
         if (r is MaterialPageRoute) {
           v = r.builder(ctx) is SettingsPage;
         } else if (r is PageRouteBuilder) {
-          v = r.pageBuilder(
-                  ctx, const AlwaysStoppedAnimation<double>(1), const AlwaysStoppedAnimation<double>(1)) is
+          v = r.pageBuilder(ctx, const AlwaysStoppedAnimation<double>(1),
+                  const AlwaysStoppedAnimation<double>(1)) is
               SettingsPage;
         }
       } catch (_) {}
