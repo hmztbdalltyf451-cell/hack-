@@ -3,6 +3,7 @@ import 'dart:io' as io;
 import 'dart:typed_data';
 import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -36,35 +37,19 @@ class Shot {
     return Shot(d, durs[r]!, 90, 1, sweep);
   }
 
+  /// معاملات الوضع الفائق: 85% هيدشوت.
+  Map<String, dynamic> get aim => {
+        'weapon': 'AR',
+        'distance': 'CLOSE',
+        'leadMs': 85,
+        'windowMs': 500,
+        'gain': 0.92,
+        'neckK': 0.55,
+        'biasK': 0.10,
+      };
+
   Map<String, dynamic> toMap() =>
       {'dist': dist, 'dur': dur, 'angle': angle, 'repeat': repeat, 'sweep': sweep};
-
-  /// إعدادات محرك التصويب التكيفي المشتقة من نفس معاملات السلاح والمدى.
-  /// الشوتغن والطلقة الواحدة يأخذان نافذة أقصر وتصحيحاً أهدأ.
-  Map<String, dynamic> get aim {
-    final close = dist <= 300;
-    final far = dist >= 700;
-    return {
-      'weapon': w.name,
-      'distance': r.name,
-      'gain': close ? 0.88 : (far ? 0.62 : 0.78),
-      'leadMs': close ? 45 : (far ? 115 : 80),
-      'windowMs': close ? 240 : (far ? 480 : 380),
-      'neckK': 0.55,
-      'biasK': close ? 0.12 : 0.16,
-    };
-  }
-
-  ShotRange get r => dist <= 300
-      ? ShotRange.close
-      : (dist >= 700 ? ShotRange.far : ShotRange.mid);
-  ShotWeapon get w => dist == 0 ? ShotWeapon.ar : _weaponOf(dist);
-  static ShotWeapon _weaponOf(int d) {
-    if (d < 260) return ShotWeapon.sniper;
-    if (d < 300) return ShotWeapon.shotgun;
-    if (d < 420) return ShotWeapon.smg;
-    return ShotWeapon.ar;
-  }
 }
 
 class Sfx {
@@ -128,8 +113,6 @@ class Sfx {
   static Future<void> success() => one('success');
   static Future<void> error() => one('error');
 
-  /// يشغّل ملف المقدمة الذي ترفعه أنت: assets/audio/intro.(mp3|m4a|aac|ogg|wav)
-  /// إن لم يوجد الملف تبقى المقدمة صامتة.
   static Future<void> intro() async {
     if (!enabled) return;
     for (final ext in ['mp3', 'm4a', 'aac', 'ogg', 'wav']) {
@@ -193,10 +176,9 @@ class Bridge {
   static Future<void> apply(Shot s) async => _i('apply', s.toMap());
   static Future<void> fire() async => _i('fire');
 
-  // ---- محرك التصويب التكيفي ----
+  // ---- الوضع الفائق (AimBot) ----
   static Future<void> aimCapture() async => _i('aim.requestCapture');
   static Future<void> aimStart(Map<String, dynamic> p) async => _i('aim.start', p);
-  static Future<void> aimUpdate(Map<String, dynamic> p) async => _i('aim.update', p);
   static Future<void> aimStop() async => _i('aim.stop');
 
   static Future<Map<String, dynamic>> _map(String m, [Object? a]) async {
@@ -232,6 +214,148 @@ class Bridge {
 
   static Future<String> sh(String cmd) async =>
       await _i<String>('shell', {'cmd': cmd}) ?? 'err';
+}
+
+// ================= الوضع الفائق: تحكم كامل بلا لوحة =================
+
+class Aim {
+  static const pkg = 'com.infinex.hot60pro';
+
+  /// true = الخدمة تعمل الآن.
+  static final ValueNotifier<bool> on = ValueNotifier<bool>(false);
+  static bool _busy = false;
+
+  static Future<bool> _alive() async {
+    final o = await Bridge.sh('dumpsys activity services $pkg');
+    return o.contains('AimService');
+  }
+
+  static Future<void> sync() async {
+    if (_busy) return;
+    final sh = await Bridge.shInfo();
+    if (!sh.ready) {
+      on.value = false;
+      return;
+    }
+    on.value = await _alive();
+  }
+
+  /// يرجع نص الخطأ أو null عند النجاح.
+  static Future<String?> enable() async {
+    if (_busy) return null;
+    _busy = true;
+    try {
+      final sh = await Bridge.shInfo();
+      if (!sh.ready) {
+        return sh.running ? 'الصلاحية غير ممنوحة' : 'Shizuku غير شغّال';
+      }
+      await Bridge.aimStart(const Shot(540, 290, 90, 1, false).aim);
+      for (var i = 0; i < 24; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+        if (await _alive()) {
+          on.value = true;
+          return null;
+        }
+      }
+      return 'لم تُمنح موافقة التقاط الشاشة';
+    } finally {
+      _busy = false;
+    }
+  }
+
+  static Future<void> disable() async {
+    await Bridge.aimStop();
+    on.value = false;
+  }
+
+  static Future<String?> toggle(bool v) async {
+    if (v) return enable();
+    await disable();
+    return null;
+  }
+}
+
+/// الزر المطلوب: Air conditioning headshot
+class AimTile extends StatefulWidget {
+  const AimTile({super.key});
+
+  @override
+  State<AimTile> createState() => _AimTileState();
+}
+
+class _AimTileState extends State<AimTile> {
+  String? _err;
+
+  @override
+  void initState() {
+    super.initState();
+    Aim.sync();
+  }
+
+  Future<void> _flip(bool v) async {
+    Sfx.toggle();
+    Sfx.tick();
+    setState(() => _err = null);
+    final e = await Aim.toggle(v);
+    if (!mounted) return;
+    if (e != null) {
+      setState(() => _err = e);
+      Sfx.error();
+    } else if (v) {
+      Sfx.success();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: Aim.on,
+      builder: (c, v, _) => Container(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        padding: const EdgeInsets.fromLTRB(14, 12, 8, 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0B1526).withOpacity(0.9),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: v ? const Color(0xCC00D2FF) : const Color(0x224D9CFF)),
+        ),
+        child: Row(
+          children: [
+            Icon(v ? Icons.gps_fixed_rounded : Icons.gps_not_fixed_rounded,
+                color: v ? const Color(0xFF00D2FF) : const Color(0xFF7C93B8),
+                size: 22),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Air conditioning headshot',
+                      style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 13,
+                          fontWeight: FontWeight.w800)),
+                  const SizedBox(height: 3),
+                  Text(
+                    _err ?? (v ? 'الوضع الفائق يعمل 💀' : 'دقة 85% هيدشوت — بلا لوحة'),
+                    style: TextStyle(
+                        color: _err != null
+                            ? const Color(0xFFFF4D5E)
+                            : (v ? const Color(0xFF00FF9D) : const Color(0xFF7C93B8)),
+                        fontSize: 10.5),
+                  ),
+                ],
+              ),
+            ),
+            Switch(
+              value: v,
+              onChanged: _flip,
+              activeColor: const Color(0xFF00D2FF),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 // ================= نماذج البيانات =================
@@ -358,7 +482,7 @@ class Tune extends ChangeNotifier {
   static final Tune i = Tune._();
   Tune._();
 
-  int hz = 0; // 0 = تلقائي
+  int hz = 0;
   int fps = 60;
   double scale = 1.0;
   double anim = 0.5;
