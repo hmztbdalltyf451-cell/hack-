@@ -47,11 +47,64 @@ class App extends StatelessWidget {
           colorScheme: const ColorScheme.dark(primary: kBlue, secondary: kCyan),
           splashFactory: NoSplash.splashFactory,
         ),
+        navigatorObservers: const [_AimNav()],
         builder: (ctx, child) => Directionality(
-            textDirection: TextDirection.rtl,
-            child: child ?? const SizedBox.shrink()),
+          textDirection: TextDirection.rtl,
+          child: Stack(
+            children: [
+              Positioned.fill(child: child ?? const SizedBox.shrink()),
+              Positioned.fill(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _AimNav.settingsOpen,
+                  builder: (_, on, __) => on
+                      ? Align(
+                          alignment: Alignment.bottomCenter,
+                          child: Padding(
+                            padding: const EdgeInsets.fromLTRB(14, 0, 14, 18),
+                            child: const AimTile(),
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ],
+          ),
+        ),
         home: const Splash(),
       );
+}
+
+/// يفتح زر الوضع الفائق داخل شاشة الإعدادات فقط.
+class _AimNav extends NavigatorObserver {
+  const _AimNav();
+
+  static final ValueNotifier<bool> settingsOpen = ValueNotifier<bool>(false);
+
+  void _eval(Route<dynamic>? r) {
+    var v = false;
+    if (r is PageRoute) {
+      try {
+        final ctx = r.navigator?.context ?? navigator?.context;
+        if (ctx != null) v = r.builder(ctx) is SettingsPage;
+      } catch (_) {}
+    }
+    settingsOpen.value = v;
+  }
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) => _eval(route);
+
+  @override
+  void didPop(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _eval(previousRoute);
+
+  @override
+  void didRemove(Route<dynamic> route, Route<dynamic>? previousRoute) =>
+      _eval(previousRoute);
+
+  @override
+  void didReplace({Route<dynamic>? newRoute, Route<dynamic>? oldRoute}) =>
+      _eval(newRoute);
 }
 
 // ---------- الشعار ----------
@@ -75,11 +128,11 @@ class LogoMark extends StatelessWidget {
       );
 }
 
-// ---------- خلفية حروف F المتساقطة (تذوب مثل شعار فري فاير) ----------
+// ---------- خلفية حروف F المتساقطة ----------
 
 class _P {
   double x, y, sp, sz, rot, op, ph;
-  final int kind; // 0 = F أبيض، 1 = F برتقالي، 2 = FF (الأول أبيض والثاني برتقالي)
+  final int kind;
   _P(this.x, this.y, this.sp, this.sz, this.rot, this.op, this.ph, this.kind);
 }
 
@@ -206,7 +259,6 @@ class _Painter extends CustomPainter {
     cv.drawPath(path, fill);
     cv.drawPath(path, edge);
 
-    // قطرات الذوبان
     final dw = h * 0.075;
     final dp = Paint()..color = col.withOpacity(p.op * 0.55);
     void drip(double cx, double yEdge, double base, double ph) {
@@ -334,7 +386,7 @@ class Chip2 extends StatelessWidget {
       );
 }
 
-// ---------- مقدمة الدخول: رحلة عبر النجوم ثم الشعار (مدتها 6 ثوانٍ) ----------
+// ---------- مقدمة الدخول ----------
 
 class _Star {
   final double cx, cy, z0, h;
@@ -502,7 +554,6 @@ class _WarpPainter extends CustomPainter {
     final sp = _v(t);
     final k = (sp / 4.0).clamp(0.0, 1.0).toDouble();
 
-    // الخلفية
     cv.drawRect(
         rect,
         Paint()
@@ -514,7 +565,6 @@ class _WarpPainter extends CustomPainter {
                 const Color(0xFF03040C)
               ]).createShader(rect));
 
-    // نجوم ثابتة تتلألأ
     final tp = Paint();
     for (final q in tw) {
       final a = (0.25 + 0.55 * sin(t * 40 + q.ph).abs()) * (1 - k * 0.7);
@@ -522,7 +572,6 @@ class _WarpPainter extends CustomPainter {
       cv.drawCircle(Offset(q.x * s.width, q.y * s.height), q.r, tp);
     }
 
-    // نجوم الانطلاق
     final d = _dist(t);
     final trail = 0.012 + sp * 0.04;
     final lp = Paint()..strokeCap = StrokeCap.round;
@@ -543,7 +592,6 @@ class _WarpPainter extends CustomPainter {
       cv.drawLine(p2, p1, lp);
     }
 
-    // الموجة الصادمة
     if (t >= 0.60 && t <= 0.88) {
       final pr = (t - 0.60) / 0.28;
       final ring = Paint()
@@ -553,7 +601,6 @@ class _WarpPainter extends CustomPainter {
       cv.drawCircle(c, pr * maxR * 0.9, ring);
     }
 
-    // الوميض عند لحظة الاصطدام (الثانية 3.6)
     double fl = 0;
     if (t >= 0.58 && t < 0.60) {
       fl = (t - 0.58) / 0.02;
@@ -564,7 +611,6 @@ class _WarpPainter extends CustomPainter {
       cv.drawRect(rect, Paint()..color = Colors.white.withOpacity(fl * 0.9));
     }
 
-    // تعتيم الأطراف
     cv.drawRect(
         rect,
         Paint()
